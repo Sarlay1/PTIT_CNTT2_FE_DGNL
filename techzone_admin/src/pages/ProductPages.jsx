@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import api from "../api/axiosClient";
 import ProductTable from "../components/ProductTable";
 import ProductForm from "../components/ProductForm";
 import ConfirmDialog from "../components/ConfirmDialog";
+import useProductSearch from "../hooks/useProductSearch";
 
 const LIMIT = 12;
 
 export default function ProductPage() {
-    const [products, setProducts] = useState([]);
+    const [searchParams, setSearchParams] = useSearchParams();
+    const rawPage = Number(searchParams.get("page") || 1);
+    const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+    const q = searchParams.get("q") || "";
+    const category = searchParams.get("category") || "";
+    const status = searchParams.get("status") || "";
+    const { data: products, total, loading, error, reload } = useProductSearch({
+        q,
+        category,
+        status,
+        page,
+    });
     const [categories, setCategories] = useState([]);
-    const [page, setPage] = useState(1);
-    const [total, setTotal] = useState(0);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState("");
+    const [categoryError, setCategoryError] = useState("");
     const [formOpen, setFormOpen] = useState(false);
     const [editing, setEditing] = useState(null);
     const [deleting, setDeleting] = useState(null);
@@ -20,29 +30,35 @@ export default function ProductPage() {
     const [deletingNow, setDeletingNow] = useState(false);
     const [message, setMessage] = useState("");
 
-    const loadProducts = useCallback(async () => {
-        setLoading(true);
-        setError("");
-        try {
-            const response = await api.get(`/products?page=${page}&limit=${LIMIT}`);
-            setProducts(response.data.data);
-            setTotal(response.data.total);
-        } catch (err) {
-            setError(err.response?.data?.message || "Không thể tải danh sách sản phẩm");
-        } finally {
-            setLoading(false);
-        }
-    }, [page]);
-
-    useEffect(() => {
-        loadProducts();
-    }, [loadProducts]);
-
     useEffect(() => {
         api.get("/categories")
             .then((response) => setCategories(response.data))
-            .catch(() => setError("Không thể tải danh mục sản phẩm"));
+            .catch((err) => setCategoryError(err.response?.data?.message || "Không thể tải danh mục sản phẩm"));
     }, []);
+
+    function updateUrl(updates, replace = false) {
+        const nextParams = new URLSearchParams(searchParams);
+        Object.entries(updates).forEach(([key, value]) => {
+            if (value === "" || value === null || value === undefined || (key === "page" && Number(value) <= 1)) {
+                nextParams.delete(key);
+            } else {
+                nextParams.set(key, String(value));
+            }
+        });
+        setSearchParams(nextParams, { replace });
+    }
+
+    useEffect(() => {
+        if (searchParams.has("page") && page !== rawPage) {
+            updateUrl({ page }, true);
+        }
+    }, [page, rawPage, searchParams]);
+
+    const totalPages = Math.max(1, Math.ceil(total / LIMIT));
+
+    useEffect(() => {
+        if (!loading && page > totalPages) updateUrl({ page: totalPages }, true);
+    }, [loading, page, totalPages]);
 
     function openAddForm() {
         setEditing(null);
@@ -74,9 +90,9 @@ export default function ProductPage() {
             setFormOpen(false);
             setEditing(null);
             if (!editing && page !== 1) {
-                setPage(1);
+                updateUrl({ page: 1 });
             } else {
-                await loadProducts();
+                reload();
             }
         } catch (err) {
             const responseData = err.response?.data;
@@ -99,9 +115,9 @@ export default function ProductPage() {
             setMessage("Xoá sản phẩm thành công");
             const remaining = total - 1;
             if (products.length === 1 && page > 1 && (page - 1) * LIMIT >= remaining) {
-                setPage(page - 1);
+                updateUrl({ page: page - 1 });
             } else {
-                await loadProducts();
+                reload();
             }
         } catch (err) {
             setMessage(err.response?.data?.message || "Xoá sản phẩm thất bại");
@@ -109,8 +125,6 @@ export default function ProductPage() {
             setDeletingNow(false);
         }
     }
-
-    const totalPages = Math.max(1, Math.ceil(total / LIMIT));
 
     return (
         <main className="container">
@@ -120,20 +134,76 @@ export default function ProductPage() {
             </div>
 
             {message && <p className="notice">{message}</p>}
-            {loading ? <p className="state-message">Đang tải sản phẩm...</p> : error ? (
-                <div className="error-box"><p>{error}</p><button type="button" onClick={loadProducts}>Thử lại</button></div>
-            ) : products.length === 0 ? <p className="state-message">Không có sản phẩm nào.</p> : (
-                <>
-                    <ProductTable products={products} onEdit={openEditForm} onDelete={setDeleting} />
-                    <div className="pagination">
-                        <span>Tổng {total} sản phẩm</span>
-                        <div>
-                            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1}>Trước</button>
-                            <span>Trang {page}/{totalPages}</span>
-                            <button type="button" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page === totalPages}>Sau</button>
-                        </div>
+            {categoryError && <p className="error-box">{categoryError}</p>}
+            <section className="product-filters" aria-label="Tìm kiếm và lọc sản phẩm">
+                <label>
+                    Tìm theo tên hoặc SKU
+                    <input
+                        type="search"
+                        data-testid="search-input"
+                        value={q}
+                        onChange={(event) => updateUrl({ q: event.target.value, page: 1 }, true)}
+                    />
+                </label>
+                <label>
+                    Danh mục
+                    <select
+                        data-testid="category-filter"
+                        value={category}
+                        onChange={(event) => updateUrl({ category: event.target.value, page: 1 })}
+                    >
+                        <option value="">Tất cả</option>
+                        {categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                    </select>
+                </label>
+                <label>
+                    Trạng thái
+                    <select
+                        data-testid="status-filter"
+                        value={status}
+                        onChange={(event) => updateUrl({ status: event.target.value, page: 1 })}
+                    >
+                        <option value="">Tất cả</option>
+                        <option value="active">Đang kinh doanh</option>
+                        <option value="inactive">Ngừng kinh doanh</option>
+                    </select>
+                </label>
+            </section>
+
+            {loading ? <p className="state-message" data-testid="loading">Đang tải sản phẩm...</p> : error ? (
+                <div className="error-box" data-testid="error-message">
+                    <p>{error}</p>
+                    <button type="button" data-testid="retry-button" onClick={reload}>Thử lại</button>
+                </div>
+            ) : products.length === 0 ? (
+                <p className="state-message" data-testid="empty-state">Không có sản phẩm nào.</p>
+            ) : (
+                <ProductTable products={products} onEdit={openEditForm} onDelete={setDeleting} />
+            )}
+
+            {!loading && !error && (
+                <div className="pagination" data-testid="pagination">
+                    <span>Tổng {total} sản phẩm</span>
+                    <div>
+                        <button
+                            type="button"
+                            data-testid="page-prev"
+                            onClick={() => updateUrl({ page: page - 1 })}
+                            disabled={page === 1}
+                        >
+                            Trước
+                        </button>
+                        <span data-testid="page-current">{page} / {totalPages}</span>
+                        <button
+                            type="button"
+                            data-testid="page-next"
+                            onClick={() => updateUrl({ page: page + 1 })}
+                            disabled={page === totalPages}
+                        >
+                            Sau
+                        </button>
                     </div>
-                </>
+                </div>
             )}
 
             {formOpen && <ProductForm product={editing} categories={categories} onSubmit={saveProduct} onCancel={() => { setFormOpen(false); setEditing(null); }} saving={saving} />}

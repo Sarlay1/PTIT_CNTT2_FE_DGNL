@@ -1,6 +1,6 @@
 import { categoryNames } from "../data/sample";
 import { formatPrice } from "../utils/format";
-export default function ProductRow({ product }) {
+export default function ProductRow({ product, onEdit, onDelete }) {
     const isActive = product.status === "active";
     const isOutOfStock = product.stock === 0;
 
